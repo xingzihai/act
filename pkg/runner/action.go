@@ -177,6 +177,12 @@ func runActionImpl(step actionStep, actionDir string, remoteAction *remoteAction
 		x := action.Runs.Using
 		switch {
 		case x.IsNode():
+			// Check if the main script exists in the action directory before copying
+			mainScriptPath := filepath.Join(actionDir, actionPath, action.Runs.Main)
+			if _, err := os.Stat(mainScriptPath); os.IsNotExist(err) {
+				return fmt.Errorf("action '%s' has 'runs.main' set to '%s', but the file does not exist in the cloned repository. This may happen if the action's compiled files are excluded by .gitignore. The action author may need to include compiled files in the repository, or you may need to use a different version of the action", stepModel.Uses, action.Runs.Main)
+			}
+
 			if err := maybeCopyToActionDir(ctx, step, actionDir, actionPath, containerActionDir); err != nil {
 				return err
 			}
@@ -551,6 +557,12 @@ func runPreStep(step actionStep) common.Executor {
 		x := action.Runs.Using
 		switch {
 		case x.IsNode():
+			// Check if the pre script exists in the action directory before copying
+			preScriptPath := filepath.Join(actionDir, actionPath, action.Runs.Pre)
+			if _, err := os.Stat(preScriptPath); os.IsNotExist(err) {
+				return fmt.Errorf("action '%s' has 'runs.pre' set to '%s', but the file does not exist in the cloned repository. This may happen if the action's compiled files are excluded by .gitignore. The action author may need to include compiled files in the repository, or you may need to use a different version of the action", stepModel.Uses, action.Runs.Pre)
+			}
+
 			if err := maybeCopyToActionDir(ctx, step, actionDir, actionPath, containerActionDir); err != nil {
 				return err
 			}
@@ -657,6 +669,12 @@ func runPostStep(step actionStep) common.Executor {
 		case x.IsNode():
 			populateEnvsFromSavedState(step.getEnv(), step, rc)
 			populateEnvsFromInput(ctx, step.getEnv(), step.getActionModel(), rc)
+
+			// Check if the post script exists in the action directory
+			postScriptPath := filepath.Join(actionDir, actionPath, action.Runs.Post)
+			if _, err := os.Stat(postScriptPath); os.IsNotExist(err) {
+				return fmt.Errorf("action '%s' has 'runs.post' set to '%s', but the file does not exist in the cloned repository. This may happen if the action's compiled files are excluded by .gitignore. The action author may need to include compiled files in the repository, or you may need to use a different version of the action", stepModel.Uses, action.Runs.Post)
+			}
 
 			containerArgs := []string{rc.GetNodeToolFullPath(ctx), path.Join(containerActionDir, action.Runs.Post)}
 			logger.Debugf("executing remote job container: %s", containerArgs)

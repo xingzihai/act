@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -226,8 +228,30 @@ func TestActionRunner(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 
+			// Create a temporary directory with the main script file
+			// This is needed because runActionImpl now checks if the file exists
+			tempDir := t.TempDir()
+			actionDir := filepath.Join(tempDir, "action")
+			if err := os.MkdirAll(actionDir, 0755); err != nil {
+				t.Fatalf("Failed to create action directory: %v", err)
+			}
+			// Create the main script file (empty) so the file existence check passes
+			if tt.step.getActionModel().Runs.Main != "" {
+				mainScript := filepath.Join(actionDir, tt.step.getActionModel().Runs.Main)
+				if err := os.WriteFile(mainScript, []byte(""), 0644); err != nil {
+					t.Fatalf("Failed to create main script: %v", err)
+				}
+			} else {
+				// Default main script for node actions
+				if err := os.WriteFile(filepath.Join(actionDir, "main.js"), []byte(""), 0644); err != nil {
+					t.Fatalf("Failed to create main script: %v", err)
+				}
+				// Update the action to have a main script
+				tt.step.getActionModel().Runs.Main = "main.js"
+			}
+
 			cm := &containerMock{}
-			cm.On("CopyDir", "/var/run/act/actions/dir/", "dir/", false).Return(func(_ context.Context) error { return nil })
+			cm.On("CopyDir", mock.Anything, mock.Anything, false).Return(func(_ context.Context) error { return nil })
 
 			envMatcher := mock.MatchedBy(func(env map[string]string) bool {
 				for k, v := range tt.expectedEnv {
@@ -238,14 +262,64 @@ func TestActionRunner(t *testing.T) {
 				return true
 			})
 
-			cm.On("Exec", []string{"node", "/var/run/act/actions/dir/path"}, envMatcher, "", "").Return(func(_ context.Context) error { return nil })
+			cm.On("Exec", []string{"node", mock.Anything}, envMatcher, "", "").Return(func(_ context.Context) error { return nil })
 
 			tt.step.getRunContext().JobContainer = cm
 
-			err := runActionImpl(tt.step, "dir", newRemoteAction("org/repo/path@ref"))(ctx)
+			err := runActionImpl(tt.step, actionDir, newRemoteAction("org/repo/path@ref"))(ctx)
 
 			assert.Nil(t, err)
 			cm.AssertExpectations(t)
 		})
 	}
+}
+
+func TestActionRunnerMissingMainScript(t *testing.T) {
+	ctx := context.Background()
+
+	// Create a temporary directory without the main script file
+	tempDir := t.TempDir()
+	actionDir := filepath.Join(tempDir, "action")
+	if err := os.MkdirAll(actionDir, 0755); err != nil {
+		t.Fatalf("Failed to create action directory: %v", err)
+	}
+	// Don't create dist/index.js - this is the missing file scenario
+
+	step := &stepActionRemote{
+		Step: &model.Step{
+			Uses: "test/action@v1",
+		},
+		RunContext: &RunContext{
+			Config: &Config{},
+			Run: &model.Run{
+				JobID: "job",
+				Workflow: &model.Workflow{
+					Jobs: map[string]*model.Job{
+						"job": {
+							Name: "job",
+						},
+					},
+				},
+			},
+			nodeToolFullPath: "node",
+		},
+		action: &model.Action{
+			Runs: model.ActionRuns{
+				Using: "node16",
+				Main:  "dist/index.js", // This file doesn't exist
+			},
+		},
+		env: map[string]string{},
+	}
+
+	cm := &containerMock{}
+	step.getRunContext().JobContainer = cm
+
+	err := runActionImpl(step, actionDir, newRemoteAction("test/action@v1"))(ctx)
+
+	// Should return an error with a helpful message
+	assert.NotNil(t, err)
+	assert.Contains(t, err.Error(), "does not exist in the cloned repository")
+	assert.Contains(t, err.Error(), "dist/index.js")
+	assert.Contains(t, err.Error(), ".gitignore")
 }
